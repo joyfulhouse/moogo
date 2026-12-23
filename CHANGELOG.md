@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-23
+
+### Fixed
+
+- Setup is retried by itself if the Moogo cloud or the network is down when Home Assistant starts.
+- Home Assistant asks for new credentials when Moogo rejects the saved ones. Before, the integration failed to load or silently switched to public data only.
+- Devices come back by themselves after a login that failed for a temporary reason.
+- Logins while polling are at least 5 minutes apart, and stop for 24 hours after Moogo's lockout response.
+- Active Schedules follows changes made in the Moogo app (every 5 minutes). Before, it only updated on a reload.
+- Entities become unavailable after three failed status updates in a row, or when the device is removed from the account, instead of showing old values.
+- A failed status update no longer makes a device look offline and stopped.
+- The spray switch shows its new state right after a command.
+- The API Status sensor reports "Disconnected" during an outage instead of becoming unavailable.
+- Adding an account logs in two times instead of three.
+- Timeouts during setup are reported as a connection problem.
+- Entering only an email or only a password is an error. Before, it silently selected public data only, and reconfiguring that way erased the saved account.
+- Diagnostics no longer contain the account's email address.
+
+### Changed
+
+- A start or stop command that fails now raises an error, so automations and scripts stop at that action. Before, the failure was only logged. Use `continue_on_error: true` to keep the old behavior.
+- The minimum Home Assistant version is 2025.11.0. Older versions could not install the pymoogo library that 2.0.0 and later need.
+
+### Development
+
+- CI runs the tests, including new ones that run the integration in Home Assistant 2025.11.0 and 2026.10.4.
+
 ## [2.0.1] - 2025-11-26
 
 ### Changed
@@ -44,7 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DataUpdateCoordinator with 30-second polling for device data.
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/joyfulhouse/moogo/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/joyfulhouse/moogo/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/joyfulhouse/moogo/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/joyfulhouse/moogo/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/joyfulhouse/moogo/compare/v1.5.1...v2.0.0
 [1.5.1]: https://github.com/joyfulhouse/moogo/compare/v1.0.0...v1.5.1

@@ -115,20 +115,22 @@ class MoogoDeviceEntity(MoogoCoordinatorEntity):
         """Return if entity is available.
 
         Entity is available when:
-        - Device exists in coordinator
+        - Device exists in coordinator and its status is recent
         - Coordinator last update was successful
         """
-        device = self.device
-        is_available = device is not None and self.coordinator.last_update_success
+        is_available = (
+            self.coordinator.last_update_success
+            and self.coordinator.is_device_available(self.device_id)
+        )
 
         # Determine reason for unavailability
         if not is_available:
             if not self.coordinator.last_update_success:
                 reason = "coordinator update failed"
-            elif device is None:
+            elif self.device is None:
                 reason = "device not found"
             else:
-                reason = "unknown"
+                reason = "no recent status"
         else:
             reason = ""
 
@@ -149,7 +151,7 @@ class MoogoDeviceControlEntity(MoogoDeviceEntity):
         """Return if control entity is available.
 
         Control entities require:
-        - Device exists in coordinator
+        - Device exists in coordinator and its status is recent
         - Coordinator last update was successful
         - Device is online
         - Client is authenticated
@@ -158,7 +160,11 @@ class MoogoDeviceControlEntity(MoogoDeviceEntity):
         is_available = False
 
         if device and self.coordinator.client.is_authenticated:
-            is_available = device.is_online and self.coordinator.last_update_success
+            is_available = (
+                device.is_online
+                and self.coordinator.last_update_success
+                and self.coordinator.is_device_available(self.device_id)
+            )
 
         # Determine reason for unavailability
         if not is_available:

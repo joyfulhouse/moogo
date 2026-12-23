@@ -20,12 +20,11 @@ All API interactions are delegated to the
 | `switch.py` | Switch entities: start/stop misting per device |
 | `const.py` | Constants: API endpoints, update intervals, entity keys |
 | `strings.json` | UI translations and error messages |
-| `moogo_api/` | Bundled legacy client (superseded by pymoogo in v2) |
 
 ## Data Flow
 
 1. HA calls the coordinator on its update interval.
-2. The coordinator calls `pymoogo` to fetch device list and per-device status.
+2. The coordinator calls `pymoogo` to fetch the device list, per-device status and (every 5 minutes) schedules.
 3. Sensor and switch entities read state from the coordinator's cached data.
 4. Control commands (start/stop) are sent directly via `pymoogo` and trigger a coordinator refresh.
 
@@ -34,4 +33,4 @@ All API interactions are delegated to the
 - **Two-mode config flow**: unauthenticated access for public data (concentrate types, schedule templates) avoids requiring credentials for basic use.
 - **DataUpdateCoordinator**: single polling point avoids redundant API calls across entities.
 - **pymoogo delegation**: API client lives in a separate library for testability and reuse.
-- **Rate-limit handling**: 24-hour lockout (`code 10000`) is surfaced as a config error to prevent repeated failed logins.
+- **Rate-limit handling**: 24-hour lockout (`code 10000`) stops setup with an error, and stops logins while polling for 24 hours. Other logins while polling are at least 5 minutes apart.

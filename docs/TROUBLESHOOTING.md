@@ -19,7 +19,7 @@ Common problems with Moogo Smart Mosquito Misting Device and how to resolve them
 ### Rate-limited lockout (error code 10000)
 
 - The Moogo API locks accounts for 24 hours after repeated failed login attempts.
-- Wait 24 hours before retrying credentials.
+- Wait 24 hours before retrying credentials. If setup failed, reload the integration then; each reload or restart is another login attempt.
 - Use public-data-only mode in the interim.
 
 ### No device data / sensors show "Unknown"

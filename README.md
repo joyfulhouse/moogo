@@ -24,11 +24,11 @@ This integration connects Home Assistant to Moogo cloud-connected mosquito misti
 - Public data access: available concentrate types and recommended schedule templates
 - Config flow supporting both full-access (email/password) and public-data-only modes
 - 24-hour rate-limit detection and management for failed login attempts
-- Automatic token refresh and session persistence
+- Automatic token refresh, and a prompt for new credentials if Moogo rejects the saved ones
 
 ## Prerequisites
 
-- Home Assistant 2023.1.0 or newer
+- Home Assistant 2025.11.0 or newer
 - [HACS](https://hacs.xyz) installed (recommended for installation)
 - A Moogo account (optional — required only for device control and per-device sensors)
 - Active internet connection (cloud-polling integration)
@@ -194,6 +194,12 @@ entities:
 - Ensure your account has device access
 - Rate limiting applies a 24-hour lockout after multiple failed attempts; try public data mode to verify connectivity
 - Check for `10104` (invalid credentials) or `10000` (rate-limited) in logs
+
+- If Moogo rejects the saved credentials, Home Assistant asks for new ones under **Settings → Devices & Services**
+
+**Misting commands fail**
+- If the device does not confirm a start or stop, the action fails with an error. In an automation, add `continue_on_error: true` to that action if later actions must still run
+- Commands are retried and can take over a minute to fail. After an error, check the device itself: a command can reach it even when the confirmation does not
 
 **No device data**
 - Confirm your devices are online in the Moogo mobile app

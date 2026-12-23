@@ -19,6 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 # Error keys for config flow
 ERROR_CANNOT_CONNECT = "cannot_connect"
 ERROR_INVALID_AUTH = "invalid_auth"
+ERROR_MISSING_CREDENTIALS = "missing_credentials"
 ERROR_RATE_LIMITED = "rate_limited"
 ERROR_RELOAD_FAILED = "reload_failed"
 ERROR_UNKNOWN = "unknown"
@@ -45,9 +46,14 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
     Raises:
         CannotConnect: If API is unreachable.
         InvalidAuth: If credentials are invalid.
+        MissingCredentials: If only one of email and password is given.
         RateLimited: If rate limited by API.
     """
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    # Without this, a forgotten password would mean public data only
+    if bool(data.get(CONF_EMAIL)) != bool(data.get(CONF_PASSWORD)):
+        raise MissingCredentials
 
     session = async_get_clientsession(hass)
 
@@ -60,8 +66,8 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
     # Test public endpoints first (always works)
     try:
         await client.get_liquid_types()
-    except MoogoAPIError as err:
-        _LOGGER.error("Cannot connect to Moogo API: %s", err)
+    except (MoogoAPIError, TimeoutError) as err:
+        _LOGGER.error("Cannot connect to Moogo API: %s", err or "timeout")
         raise CannotConnect from err
 
     # If credentials provided, test authentication
@@ -74,6 +80,9 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
         except MoogoAuthError as err:
             _LOGGER.error("Invalid authentication: %s", err)
             raise InvalidAuth from err
+        except (MoogoAPIError, TimeoutError) as err:
+            _LOGGER.error("Cannot log in to Moogo API: %s", err or "timeout")
+            raise CannotConnect from err
         title = f"Moogo ({data[CONF_EMAIL]})"
     else:
         title = "Moogo (Public Data Only)"
@@ -95,6 +104,8 @@ def _handle_validation_errors(err: Exception, context: str = "") -> dict[str, st
         return {"base": ERROR_CANNOT_CONNECT}
     if isinstance(err, InvalidAuth):
         return {"base": ERROR_INVALID_AUTH}
+    if isinstance(err, MissingCredentials):
+        return {"base": ERROR_MISSING_CREDENTIALS}
     if isinstance(err, RateLimited):
         return {"base": ERROR_RATE_LIMITED}
 
@@ -134,10 +145,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self._show_user_form()
 
-        errors = await self._validate_user_input(user_input)
-        if errors:
-            return self._show_user_form(errors)
-
         # Set unique ID and prevent duplicates
         if user_input.get(CONF_EMAIL) and user_input.get(CONF_PASSWORD):
             await self.async_set_unique_id(user_input[CONF_EMAIL])
@@ -145,7 +152,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id("public_data")
         self._abort_if_unique_id_configured()
 
-        info = await validate_input(self.hass, user_input)
+        try:
+            info = await validate_input(self.hass, user_input)
+        except Exception as err:
+            return self._show_user_form(_handle_validation_errors(err))
+
         return self.async_create_entry(title=info["title"], data=user_input)
 
     def _show_user_form(self, errors: dict[str, str] | None = None) -> ConfigFlowResult:
@@ -167,23 +178,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             },
         )
 
-    async def _validate_user_input(
-        self, user_input: dict[str, Any]
-    ) -> dict[str, str] | None:
-        """Validate user input and return errors if any.
-
-        Args:
-            user_input: User provided configuration data.
-
-        Returns:
-            Error dictionary if validation failed, None if successful.
-        """
-        try:
-            await validate_input(self.hass, user_input)
-            return None
-        except (CannotConnect, InvalidAuth, RateLimited, Exception) as err:
-            return _handle_validation_errors(err)
-
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         """Handle reauthentication when credentials expire or fail."""
         entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
@@ -203,7 +197,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         password = user_input.get(CONF_PASSWORD)
 
         if not email or not password:
-            return self._show_reauth_form({ERROR_INVALID_AUTH: ERROR_INVALID_AUTH})
+            return self._show_reauth_form({"base": ERROR_INVALID_AUTH})
 
         # Validate credentials
         validation_data = {CONF_EMAIL: email, CONF_PASSWORD: password}
@@ -325,6 +319,10 @@ class CannotConnect(HomeAssistantError):
 
 class InvalidAuth(HomeAssistantError):
     """Error to indicate there is invalid auth."""
+
+
+class MissingCredentials(HomeAssistantError):
+    """Error to indicate that only one of email and password was given."""
 
 
 class RateLimited(HomeAssistantError):

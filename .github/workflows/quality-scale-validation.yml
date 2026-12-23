@@ -77,7 +77,7 @@ jobs:
 
       - name: Verify test file structure
         run: |
-          echo "Verifying test file structure (tests require Home Assistant environment)..."
+          echo "Verifying test file structure..."
 
           # Check that test directory exists
           [ -d "tests" ] && echo "✓ tests/ directory exists" || exit 1
@@ -90,9 +90,38 @@ jobs:
           TEST_COUNT=$(grep -r "^async def test_\|^def test_" tests/*.py | wc -l)
           echo "✓ Found ${TEST_COUNT} test functions"
 
-          echo ""
-          echo "Note: Test execution requires full Home Assistant environment."
-          echo "Tests are validated locally before committing."
+      # The oldest supported version. Home Assistant's own constraints make sure
+      # that it can install the pymoogo version in the manifest. They miss the
+      # limit on pycares, which came out with a breaking version 5 later.
+      - name: Run tests on Home Assistant 2025.11.0
+        run: |
+          pip install \
+            -c https://raw.githubusercontent.com/home-assistant/core/2025.11.0/homeassistant/package_constraints.txt \
+            pytest-homeassistant-custom-component==0.13.294 \
+            "pycares<5" \
+            "$(python -c "import json; print(json.load(open('custom_components/moogo/manifest.json'))['requirements'][0])")"
+          python -m pytest tests
+
+  home-assistant-tests:
+    name: Home Assistant Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Run tests on Home Assistant 2026.10.4
+        run: |
+          pip install \
+            -c https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt \
+            pytest-homeassistant-custom-component==0.13.375 \
+            "$(python -c "import json; print(json.load(open('custom_components/moogo/manifest.json'))['requirements'][0])")"
+          python -m pytest tests
 
   bronze-tier-validation:
     name: Bronze Tier Requirements

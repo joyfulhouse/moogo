@@ -57,14 +57,3 @@ class ScheduleInfo(TypedDict):
     duration: int
     repeat: str
     status: str
-
-
-class ScheduleCache(TypedDict):
-    """Cached schedule data structure."""
-
-    id: str
-    hour: int
-    minute: int
-    duration: int
-    repeatSet: str
-    status: int

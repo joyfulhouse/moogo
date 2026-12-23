@@ -21,11 +21,16 @@ into your Home Assistant `config/custom_components/` directory for live testing.
 ## Quality Checks
 
 ```bash
-uv run pytest          # tests
+uv run pytest          # tests that do not need Home Assistant
 uv run ruff check      # lint
 uv run ruff format     # format
 uv run mypy            # type check
 ```
+
+`tests/test_home_assistant.py` runs the integration in Home Assistant against an
+in-memory Moogo cloud, and is skipped if Home Assistant is not installed. CI runs it on
+the oldest supported and a current Home Assistant version; the "Home Assistant Tests" job in
+`.github/workflows/quality-scale-validation.yml` shows how to install both.
 
 Run all of these before opening a pull request. See
 [CONTRIBUTING](https://github.com/joyfulhouse/.github/blob/main/CONTRIBUTING.md)
@@ -48,4 +53,5 @@ dependencies = [
 1. Update `custom_components/moogo/manifest.json` `version`.
 2. Update `pyproject.toml` `version`.
 3. Update `CHANGELOG.md` — move items from `[Unreleased]` to a new version section.
-4. Commit, tag (`v<version>`), and push. GitHub Actions will run validation.
+4. Merge the change through a pull request, then create the GitHub release and its
+   `v<version>` tag from the merge commit.

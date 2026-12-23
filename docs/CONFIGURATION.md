@@ -26,11 +26,14 @@ Full configuration reference for Moogo Smart Mosquito Misting Device.
 
 ## Reconfiguration
 
-To switch between modes or update credentials, remove and re-add the integration
-via **Settings → Devices & Services → Moogo → Delete**, then add it again.
+To switch between modes or update credentials, open **Settings → Devices & Services →
+Moogo** and choose **Reconfigure** from the entry's menu. Enter both email and password,
+or leave both blank for public data only.
+
+If Moogo rejects the saved credentials, Home Assistant asks for new ones by itself.
 
 ## Advanced Options
 
 - **Polling interval**: 30 seconds for authenticated data; 1 hour for public data. Not user-configurable.
 - **Debug logging**: See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#enabling-debug-logging).
-- **Rate limiting**: After multiple failed logins the Moogo API imposes a 24-hour lockout (error code `10000`). The integration surfaces this as a setup error.
+- **Rate limiting**: After multiple failed logins the Moogo API imposes a 24-hour lockout (error code `10000`). The integration surfaces this as a setup error and does not retry by itself; reload it after the lockout.

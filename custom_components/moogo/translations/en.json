@@ -29,7 +29,9 @@
     "error": {
       "cannot_connect": "Failed to connect to Moogo API",
       "invalid_auth": "Invalid email or password",
+      "missing_credentials": "Enter both email and password, or leave both empty for public data only",
       "rate_limited": "Too many login attempts. Please wait 24 hours before trying again.",
+      "reload_failed": "Failed to reload integration. Please restart Home Assistant.",
       "unknown": "Unexpected error occurred"
     },
     "abort": {
