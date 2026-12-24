@@ -894,6 +894,49 @@ async def test_second_toggle_stops(
     assert cloud.calls.count("stop") == 1
 
 
+async def test_toggle_after_canceled_start_stops(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """An automation with mode restart cancels its first run."""
+    await setup_entry(hass)
+    cloud.start_lag = 1000
+    first = hass.async_create_task(call_switch(hass, "toggle"))
+    while "start" not in cloud.calls:
+        await asyncio.sleep(0)
+    first.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await first
+    await call_switch(hass, "toggle")
+    assert not cloud.running
+    assert cloud.calls.count("start") == 1
+    assert cloud.calls.count("stop") == 1
+
+
+async def test_toggle_after_refused_start_starts(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """A start that certainly failed does not turn the next toggle into a stop."""
+    await setup_entry(hass)
+    cloud.fail_once["start"] = DEVICE_OFFLINE
+    with pytest.raises(HomeAssistantError):
+        await call_switch(hass, "toggle")
+    await call_switch(hass, "toggle")
+    assert cloud.running
+
+
+async def test_start_of_refused_device_does_not_log_in(
+    hass: HomeAssistant, cloud: FakeCloud, freezer: Any
+) -> None:
+    """A new session does not help if Moogo refuses only this device."""
+    cloud.fail["status"] = UNAUTHORIZED
+    await setup_entry(hass)
+    await poll(hass, freezer)
+    logins = cloud.calls.count("login")
+    with pytest.raises(HomeAssistantError):
+        await call_switch(hass, "turn_on")
+    assert cloud.calls.count("login") == logins
+
+
 async def test_toggle_after_unconfirmed_start_stops(
     hass: HomeAssistant, cloud: FakeCloud, freezer: Any
 ) -> None:

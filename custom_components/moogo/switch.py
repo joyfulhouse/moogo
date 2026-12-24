@@ -131,9 +131,7 @@ class MoogoSpraySwitch(MoogoDeviceControlEntity, SwitchEntity):
             if await self._async_confirm(device, True, stops):
                 self._unconfirmed_until = None
             elif self._stops == stops:
-                self._unconfirmed_until = dt_util.utcnow() + timedelta(
-                    seconds=UNCONFIRMED_START_TIME
-                )
+                self._mark_start_unconfirmed()
                 _LOGGER.warning(
                     "Could not confirm that %s started, it may be spraying: %s",
                     self.device_name,
@@ -165,17 +163,29 @@ class MoogoSpraySwitch(MoogoDeviceControlEntity, SwitchEntity):
             if self._stops != stops:
                 _LOGGER.debug("Start of %s was canceled by a stop", self.device_name)
                 return None
+
+            # Remember it before sending: a restarted automation cancels this call
+            previous = self._unconfirmed_until
+            self._mark_start_unconfirmed()
             try:
                 await self.coordinator.async_send_start(device)
             except (MoogoDeviceError, MoogoAuthError, MoogoRateLimitError) as err:
+                self._unconfirmed_until = previous
                 raise self._error("start", err) from err
             except Exception as err:
                 if isinstance(err.__cause__, ClientConnectorError):
+                    self._unconfirmed_until = previous
                     raise self._error("start", err) from err
                 return str(err) or "timeout"
             return None
         finally:
             self._command_lock.release()
+
+    def _mark_start_unconfirmed(self) -> None:
+        """Let a toggle send a stop for a while, because the device may be running."""
+        self._unconfirmed_until = dt_util.utcnow() + timedelta(
+            seconds=UNCONFIRMED_START_TIME
+        )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Stop the spray. The stop is repeated until the device confirms it."""
