@@ -20,6 +20,9 @@ TO_REDACT = {
     "userId",
     "email",
     "password",
+    # Both contain the account's email address
+    "title",
+    "unique_id",
 }
 
 

@@ -13,6 +13,23 @@ CONF_PASSWORD: Final = "password"
 # Update intervals (seconds)
 DEFAULT_UPDATE_INTERVAL: Final = 30  # For authenticated users
 PUBLIC_DATA_UPDATE_INTERVAL: Final = 3600  # 1 hour for public data only
+SCHEDULES_UPDATE_INTERVAL: Final = 300  # Device schedules change rarely
+
+# Moogo locks an account for 24 hours after too many login attempts
+LOGIN_RETRY_INTERVAL: Final = 300  # Minimum time between logins while polling
+COMMAND_LOGIN_INTERVAL: Final = 30  # The same for a start or stop command
+LOGIN_LOCKOUT: Final = 24 * 3600
+
+# Failed status requests in a row before a device becomes unavailable
+MAX_FAILED_REFRESHES: Final = 3
+
+# Commands (seconds). A start is sent once; a stop is repeated after these delays.
+COMMAND_TIMEOUT: Final = 10
+START_PREPARE_TIMEOUT: Final = 15
+CONFIRM_TIMEOUT: Final = 15
+CONFIRM_INTERVAL: Final = 1
+UNCONFIRMED_START_TIME: Final = 60  # How long a toggle then sends a stop
+STOP_RETRY_DELAYS: Final = (2, 4, 8, 16)
 
 # Device attributes (for compatibility)
 ATTR_DEVICE_ID: Final = "device_id"
@@ -43,10 +60,6 @@ AUTH_STATUS_PUBLIC_ONLY: Final = "public_only"
 # Timestamp threshold for milliseconds detection
 # Timestamps greater than this are in milliseconds (roughly year 2001)
 TIMESTAMP_MS_THRESHOLD: Final = 1_000_000_000_000
-
-# Schedule status values
-SCHEDULE_ENABLED: Final = 1
-SCHEDULE_DISABLED: Final = 0
 
 # Default device info
 DEFAULT_MANUFACTURER: Final = "Moogo"

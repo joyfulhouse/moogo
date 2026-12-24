@@ -115,20 +115,22 @@ class MoogoDeviceEntity(MoogoCoordinatorEntity):
         """Return if entity is available.
 
         Entity is available when:
-        - Device exists in coordinator
+        - Device exists in coordinator and its status is recent
         - Coordinator last update was successful
         """
-        device = self.device
-        is_available = device is not None and self.coordinator.last_update_success
+        is_available = (
+            self.coordinator.last_update_success
+            and self.coordinator.is_device_available(self.device_id)
+        )
 
         # Determine reason for unavailability
         if not is_available:
             if not self.coordinator.last_update_success:
                 reason = "coordinator update failed"
-            elif device is None:
+            elif self.device is None:
                 reason = "device not found"
             else:
-                reason = "unknown"
+                reason = "no recent status"
         else:
             reason = ""
 
@@ -137,43 +139,16 @@ class MoogoDeviceEntity(MoogoCoordinatorEntity):
 
 
 class MoogoDeviceControlEntity(MoogoDeviceEntity):
-    """Base class for device control entities (switches, buttons).
-
-    Extends availability check to also require:
-    - Device to be online
-    - API to be authenticated
-    """
+    """Base class for device control entities (switches, buttons)."""
 
     @property
     def available(self) -> bool:
-        """Return if control entity is available.
+        """Return if the device is in the account.
 
-        Control entities require:
-        - Device exists in coordinator
-        - Coordinator last update was successful
-        - Device is online
-        - Client is authenticated
+        Home Assistant ignores commands for unavailable entities without an error.
+        So this stays available during an outage or while the device is offline: a
+        stop is then tried, and fails visibly if it does not get through.
         """
-        device = self.device
-        is_available = False
-
-        if device and self.coordinator.client.is_authenticated:
-            is_available = device.is_online and self.coordinator.last_update_success
-
-        # Determine reason for unavailability
-        if not is_available:
-            if not self.coordinator.client.is_authenticated:
-                reason = "API not authenticated"
-            elif not self.coordinator.last_update_success:
-                reason = "coordinator update failed"
-            elif device is None:
-                reason = "device not found"
-            elif not device.is_online:
-                reason = "device offline"
-            else:
-                reason = "unknown"
-        else:
-            reason = ""
-
-        self._log_availability_change(is_available, reason)
+        is_available = self.device is not None
+        self._log_availability_change(is_available, "device not found")
         return is_available

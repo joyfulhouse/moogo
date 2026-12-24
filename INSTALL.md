@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Home Assistant 2023.1.0 or newer.
+- Home Assistant 2025.11.0 or newer.
 - [HACS](https://hacs.xyz) installed (recommended), or filesystem access to your
   Home Assistant `config` directory (for manual installation).
 

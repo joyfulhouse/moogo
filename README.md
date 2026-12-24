@@ -24,11 +24,11 @@ This integration connects Home Assistant to Moogo cloud-connected mosquito misti
 - Public data access: available concentrate types and recommended schedule templates
 - Config flow supporting both full-access (email/password) and public-data-only modes
 - 24-hour rate-limit detection and management for failed login attempts
-- Automatic token refresh and session persistence
+- Automatic token refresh, and a prompt for new credentials if Moogo rejects the saved ones
 
 ## Prerequisites
 
-- Home Assistant 2023.1.0 or newer
+- Home Assistant 2025.11.0 or newer
 - [HACS](https://hacs.xyz) installed (recommended for installation)
 - A Moogo account (optional — required only for device control and per-device sensors)
 - Active internet connection (cloud-polling integration)
@@ -144,6 +144,9 @@ automation:
         entity_id: sensor.moogo_s1_yitg_temperature
         above: 25
     condition:
+      # Do not start because the sensor came back after an outage
+      - condition: template
+        value_template: "{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}"
       - condition: state
         entity_id: sensor.moogo_s1_yitg_status
         state: "Online"
@@ -194,6 +197,14 @@ entities:
 - Ensure your account has device access
 - Rate limiting applies a 24-hour lockout after multiple failed attempts; try public data mode to verify connectivity
 - Check for `10104` (invalid credentials) or `10000` (rate-limited) in logs
+
+- If Moogo rejects the saved credentials, Home Assistant asks for new ones under **Settings → Devices & Services**
+
+**Misting commands fail**
+- If a start or stop fails, the action raises an error and the automation or script ends there. Add `continue_on_error: true` to the start action if a later stop action must always run
+- A start is sent only once. If Home Assistant cannot find out whether the device started, it logs a warning and the script goes on
+- A stop is repeated up to 4 times until the device confirms it, and can take about three minutes to fail. After an error or warning, check the device itself: a command can reach it even when the confirmation does not
+- The spray switch shows "unknown" while its state is not known, for example during an outage or while the device is offline. You can still turn it off
 
 **No device data**
 - Confirm your devices are online in the Moogo mobile app

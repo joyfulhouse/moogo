@@ -3,23 +3,39 @@
 from __future__ import annotations
 
 import logging
+from asyncio import Lock, sleep, timeout
+from datetime import datetime, timedelta
 from typing import Any
 
+from aiohttp import ClientConnectorError
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from pymoogo import MoogoDeviceError
+from homeassistant.util import dt as dt_util
+from pymoogo import (
+    MoogoAuthError,
+    MoogoDevice,
+    MoogoDeviceError,
+    MoogoRateLimitError,
+)
 
-from .const import ICON_SPRAY_SWITCH
+from .const import (
+    CONFIRM_INTERVAL,
+    CONFIRM_TIMEOUT,
+    ICON_SPRAY_SWITCH,
+    START_PREPARE_TIMEOUT,
+    STOP_RETRY_DELAYS,
+    UNCONFIRMED_START_TIME,
+)
 from .coordinator import MoogoCoordinator
 from .entity import MoogoDeviceControlEntity
 
 _LOGGER = logging.getLogger(__name__)
 
-# Limit parallel updates to prevent overwhelming the API
-# This is important for device control operations to avoid race conditions
-PARALLEL_UPDATES = 1
+# Commands for one device run in order, but a stop never waits for another device
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
@@ -42,7 +58,7 @@ async def async_setup_entry(
                 entities.append(MoogoSpraySwitch(coordinator, device_id, device_name))
 
     if entities:
-        async_add_entities(entities, update_before_add=True)
+        async_add_entities(entities)
 
 
 class MoogoSpraySwitch(MoogoDeviceControlEntity, SwitchEntity):
@@ -51,7 +67,7 @@ class MoogoSpraySwitch(MoogoDeviceControlEntity, SwitchEntity):
     Uses MoogoDeviceControlEntity base class which handles:
     - Device lookup via coordinator
     - Device info for registry
-    - Availability based on device online status and authentication
+    - Availability
     - Availability logging
     """
 
@@ -69,77 +85,183 @@ class MoogoSpraySwitch(MoogoDeviceControlEntity, SwitchEntity):
         self._attr_name = "Spray"
         self._attr_unique_id = f"{device_id}_spray_switch"
         self._attr_icon = ICON_SPRAY_SWITCH
+        self._command_lock = Lock()
+        self._stops = 0
+        # Whether the device may be running although it does not report it
+        self._pending_starts = 0
+        self._unconfirmed_until: datetime | None = None
 
     @property
     def is_on(self) -> bool | None:
-        """Return true if the spray is currently running."""
+        """Return whether the spray is running, or None if that is not known."""
         device = self.device
-        if device:
+        if (
+            device
+            and self.coordinator.last_update_success
+            and self.coordinator.is_device_available(self.device_id)
+            and device.is_online
+        ):
             return bool(device.is_running)
         return None
 
-    async def async_turn_on(self, **kwargs: Any) -> None:
-        """Turn on the spray using pymoogo device control.
+    async def async_toggle(self, **kwargs: Any) -> None:
+        """Start the spray if it is known to be stopped, otherwise stop it."""
+        may_have_started = self._pending_starts > 0 or (
+            self._unconfirmed_until is not None
+            and dt_util.utcnow() < self._unconfirmed_until
+        )
+        if self.is_on is False and not may_have_started:
+            await self.async_turn_on(**kwargs)
+        else:
+            await self.async_turn_off(**kwargs)
 
-        pymoogo handles:
-        - Exponential backoff retry (5 attempts, 2s initial delay)
-        - Circuit breaker for persistently offline devices
-        - Automatic reauthentication on token expiry
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Start the spray. The start request is sent at most once.
+
+        This only raises if the device cannot have started. The error ends the
+        script that called it, which would skip its stop action.
         """
-        device = self.device
-        if not device:
-            _LOGGER.error("Device %s not found", self.device_id)
-            return
+        device = self._require_device()
+        stops = self._stops
+        self._pending_starts += 1
+        try:
+            problem = await self._async_send_start(device, stops)
+            if self._stops != stops:
+                return
+            if await self._async_confirm(device, True, stops):
+                self._unconfirmed_until = None
+            elif self._stops == stops:
+                self._mark_start_unconfirmed()
+                _LOGGER.warning(
+                    "Could not confirm that %s started, it may be spraying: %s",
+                    self.device_name,
+                    problem or "the device did not report it",
+                )
+        finally:
+            self._pending_starts -= 1
+            self._show_state()
+
+    async def _async_send_start(self, device: MoogoDevice, stops: int) -> str | None:
+        """Send a start, unless a stop is requested before that.
+
+        Return the problem if it is not clear whether Moogo accepted it.
+        """
+        try:
+            # Do not start long after the request, for example behind a slow stop
+            async with timeout(START_PREPARE_TIMEOUT):
+                await self._command_lock.acquire()
+        except TimeoutError as err:
+            raise self._error("start", "another command is in progress") from err
 
         try:
-            _LOGGER.info("Starting spray for device %s", self.device_name)
-            await device.start_spray()
-            _LOGGER.info("Spray started for %s", self.device_name)
+            try:
+                async with timeout(START_PREPARE_TIMEOUT):
+                    await self.coordinator.async_prepare_start(device)
+            except Exception as err:
+                raise self._error("start", err) from err
 
-            # Refresh device status and request coordinator update
-            await self._refresh_after_control()
+            if self._stops != stops:
+                _LOGGER.debug("Start of %s was canceled by a stop", self.device_name)
+                return None
 
-        except MoogoDeviceError as err:
-            _LOGGER.error("Failed to start spray for %s: %s", self.device_name, err)
-        except Exception as err:
-            _LOGGER.error(
-                "Unexpected error starting spray for %s: %s", self.device_name, err
-            )
+            # Remember it before sending: a restarted automation cancels this call
+            previous = self._unconfirmed_until
+            self._mark_start_unconfirmed()
+            try:
+                await self.coordinator.async_send_start(device)
+            except (MoogoDeviceError, MoogoAuthError, MoogoRateLimitError) as err:
+                self._unconfirmed_until = previous
+                raise self._error("start", err) from err
+            except Exception as err:
+                if isinstance(err.__cause__, ClientConnectorError):
+                    self._unconfirmed_until = previous
+                    raise self._error("start", err) from err
+                return str(err) or "timeout"
+            return None
+        finally:
+            self._command_lock.release()
+
+    def _mark_start_unconfirmed(self) -> None:
+        """Let a toggle send a stop for a while, because the device may be running."""
+        self._unconfirmed_until = dt_util.utcnow() + timedelta(
+            seconds=UNCONFIRMED_START_TIME
+        )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Turn off the spray using pymoogo device control.
+        """Stop the spray. The stop is repeated until the device confirms it."""
+        device = self._require_device()
+        self._stops += 1
+        async with self._command_lock:
+            error: Exception | None = None
+            for delay in (0, *STOP_RETRY_DELAYS):
+                if delay:
+                    await sleep(delay)
+                try:
+                    await self.coordinator.async_send_stop(device)
+                except ConfigEntryAuthFailed as err:
+                    error = err
+                    break
+                except Exception as err:
+                    _LOGGER.debug("Stop of %s failed: %r", self.device_name, err)
+                    error = err
+                    continue
+                if await self._async_confirm(device, False):
+                    error = None
+                    self._unconfirmed_until = None
+                    break
+                error = MoogoDeviceError("the device did not confirm that it stopped")
 
-        pymoogo handles:
-        - Exponential backoff retry (5 attempts, 2s initial delay)
-        - Circuit breaker for persistently offline devices
-        - Automatic reauthentication on token expiry
+        self._show_state()
+        if error:
+            raise self._error("stop", error) from error
+
+    def _require_device(self) -> MoogoDevice:
+        """Return the device, or raise if it is no longer in the account."""
+        if (device := self.device) is None:
+            raise HomeAssistantError(f"Moogo device {self.device_name} not found")
+        return device
+
+    def _error(self, action: str, err: Exception | str) -> HomeAssistantError:
+        """Return the error for a command that failed."""
+        return HomeAssistantError(
+            f"Failed to {action} spray on {self.device_name}: {err or 'timeout'}"
+        )
+
+    async def _async_confirm(
+        self, device: MoogoDevice, running: bool, stops: int | None = None
+    ) -> bool:
+        """Wait until the device reports the state. It takes some seconds.
+
+        With `stops`, give up as soon as another stop is requested.
         """
-        device = self.device
-        if not device:
-            _LOGGER.error("Device %s not found", self.device_id)
-            return
-
         try:
-            _LOGGER.info("Stopping spray for device %s", self.device_name)
-            await device.stop_spray()
-            _LOGGER.info("Spray stopped for %s", self.device_name)
+            async with timeout(CONFIRM_TIMEOUT):
+                for _ in range(CONFIRM_TIMEOUT // CONFIRM_INTERVAL):
+                    try:
+                        await self.coordinator.async_refresh_status(device)
+                    except Exception as err:
+                        _LOGGER.debug("No status of %s: %r", self.device_name, err)
+                    else:
+                        if device.is_online and device.is_running == running:
+                            return True
+                    if stops is not None and self._stops != stops:
+                        return False
+                    await sleep(CONFIRM_INTERVAL)
+        except TimeoutError:
+            pass
+        return False
 
-            # Refresh device status and request coordinator update
-            await self._refresh_after_control()
+    def _show_state(self) -> None:
+        """Show the new state now, and refresh all data in the background.
 
-        except MoogoDeviceError as err:
-            _LOGGER.error("Failed to stop spray for %s: %s", self.device_name, err)
-        except Exception as err:
-            _LOGGER.error(
-                "Unexpected error stopping spray for %s: %s", self.device_name, err
-            )
-
-    async def _refresh_after_control(self) -> None:
-        """Refresh device status after a control operation."""
-        device = self.device
-        if device:
-            await device.refresh()
-        await self.coordinator.async_request_refresh()
+        That refresh can take minutes if Moogo is slow, so no command waits for it.
+        """
+        self.async_write_ha_state()
+        self.coordinator.entry.async_create_background_task(
+            self.hass,
+            self.coordinator.async_request_refresh(),
+            f"moogo refresh after command for {self.device_id}",
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

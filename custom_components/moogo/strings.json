@@ -29,6 +29,7 @@
     "error": {
       "cannot_connect": "Failed to connect to Moogo API",
       "invalid_auth": "Invalid email or password",
+      "missing_credentials": "Enter both email and password, or leave both empty for public data only",
       "rate_limited": "Too many login attempts. Please wait 24 hours before trying again.",
       "reload_failed": "Failed to reload integration. Please restart Home Assistant.",
       "unknown": "Unexpected error occurred"
@@ -37,6 +38,67 @@
       "already_configured": "Integration already configured",
       "reauth_successful": "Reauthentication successful",
       "reconfigure_successful": "Reconfiguration successful"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "moogo_liquid_types": {
+        "name": "Liquid Types"
+      },
+      "moogo_schedule_templates": {
+        "name": "Schedule Templates"
+      },
+      "moogo_api_status": {
+        "name": "API Status",
+        "state": {
+          "connected": "Connected",
+          "disconnected": "Disconnected"
+        }
+      },
+      "status": {
+        "name": "Status",
+        "state": {
+          "online": "Online",
+          "offline": "Offline",
+          "unknown": "Unknown"
+        }
+      },
+      "liquid_level": {
+        "name": "Liquid Level",
+        "state": {
+          "ok": "OK",
+          "empty": "Empty",
+          "unknown": "Unknown"
+        }
+      },
+      "water_level": {
+        "name": "Water Level",
+        "state": {
+          "ok": "OK",
+          "empty": "Empty",
+          "unknown": "Unknown"
+        }
+      },
+      "temperature": {
+        "name": "Temperature"
+      },
+      "humidity": {
+        "name": "Humidity"
+      },
+      "signal_strength": {
+        "name": "Signal Strength"
+      },
+      "active_schedules": {
+        "name": "Active Schedules"
+      },
+      "last_spray": {
+        "name": "Last Spray"
+      }
+    },
+    "switch": {
+      "spray": {
+        "name": "Spray"
+      }
     }
   }
 }

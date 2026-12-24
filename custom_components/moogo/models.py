@@ -2,8 +2,30 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, TypedDict
+
+from homeassistant.util.hass_dict import HassKey
+
+from .const import DOMAIN
+
+
+@dataclass
+class LoginState:
+    """Login state of a config entry, kept while Home Assistant runs.
+
+    Every setup attempt creates a new client. This lets it reuse the session, and
+    keeps the time between logins across setup retries.
+    """
+
+    session: dict[str, Any] | None = None
+    last_attempt: datetime | None = None
+    locked_until: datetime | None = None
+    rejected: bool = False
+
+
+LOGIN_STATES: HassKey[dict[str, LoginState]] = HassKey(f"{DOMAIN}_login_states")
 
 
 class DeviceData(TypedDict):
@@ -57,14 +79,3 @@ class ScheduleInfo(TypedDict):
     duration: int
     repeat: str
     status: str
-
-
-class ScheduleCache(TypedDict):
-    """Cached schedule data structure."""
-
-    id: str
-    hour: int
-    minute: int
-    duration: int
-    repeatSet: str
-    status: int

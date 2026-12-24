@@ -32,15 +32,13 @@ from .const import (
     ICON_SCHEDULE_TEMPLATES,
     ICON_SCHEDULES,
     ICON_WATER_LEVEL,
-    SCHEDULE_DISABLED,
-    SCHEDULE_ENABLED,
     STATUS_OFFLINE,
     STATUS_ONLINE,
     STATUS_UNKNOWN,
 )
 from .coordinator import MoogoCoordinator
 from .entity import MoogoCoordinatorEntity, MoogoDeviceEntity
-from .models import ScheduleCache, ScheduleInfo
+from .models import ScheduleInfo
 from .utils import (
     convert_api_timestamp,
     format_schedule_time,
@@ -103,7 +101,7 @@ async def async_setup_entry(
             device_count,
         )
 
-    async_add_entities(entities, update_before_add=True)
+    async_add_entities(entities)
 
 
 def _create_device_sensors(
@@ -200,6 +198,11 @@ class MoogoAPIStatusSensor(MoogoCoordinatorEntity, SensorEntity):
         self._attr_unique_id = "moogo_api_status"
         self._attr_icon = ICON_API_STATUS
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def available(self) -> bool:
+        """Return True, because this sensor also reports a lost connection."""
+        return True
 
     @property
     def native_value(self) -> str:
@@ -361,70 +364,34 @@ class MoogoDeviceSchedulesSensor(MoogoDeviceEntity, SensorEntity):
         self._attr_unique_id = f"{device_id}_active_schedules"
         self._attr_icon = ICON_SCHEDULES
         self._attr_state_class = SensorStateClass.MEASUREMENT
-        self._schedules_cache: list[ScheduleCache] = []
-        # Cache computed counts to avoid duplicate calculation
-        self._enabled_count: int = 0
-        self._disabled_count: int = 0
-
-    async def async_update(self) -> None:
-        """Update schedule data from device."""
-        device = self.device
-        if not device:
-            return
-
-        try:
-            schedules = await device.get_schedules()
-            self._schedules_cache = [
-                ScheduleCache(
-                    id=s.id,
-                    hour=s.hour,
-                    minute=s.minute,
-                    duration=s.duration,
-                    repeatSet=s.repeat_set,
-                    status=SCHEDULE_ENABLED if s.is_enabled else SCHEDULE_DISABLED,
-                )
-                for s in schedules
-            ]
-            # Update cached counts
-            self._enabled_count = sum(
-                1 for s in self._schedules_cache if s["status"] == SCHEDULE_ENABLED
-            )
-            self._disabled_count = sum(
-                1 for s in self._schedules_cache if s["status"] == SCHEDULE_DISABLED
-            )
-        except Exception as err:
-            _LOGGER.debug("Failed to get schedules for %s: %s", self.device_id, err)
 
     @property
-    def native_value(self) -> int:
+    def native_value(self) -> int | None:
         """Return the number of active schedules."""
-        return self._enabled_count
+        schedules = self.coordinator.get_schedules(self.device_id)
+        if schedules is None:
+            return None
+        return sum(1 for schedule in schedules if schedule.is_enabled)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return additional state attributes."""
-        schedule_info: list[ScheduleInfo] = [
-            ScheduleInfo(
-                id=schedule.get("id"),
-                time=format_schedule_time(
-                    schedule.get("hour", 0), schedule.get("minute", 0)
-                ),
-                duration=schedule.get("duration", 0),
-                repeat=schedule.get("repeatSet", ""),
-                status=(
-                    "enabled"
-                    if schedule.get("status") == SCHEDULE_ENABLED
-                    else "disabled"
-                ),
-            )
-            for schedule in self._schedules_cache
-        ]
-
+        schedules = self.coordinator.get_schedules(self.device_id) or []
+        enabled = sum(1 for schedule in schedules if schedule.is_enabled)
         return {
-            "schedules": schedule_info,
-            "total_schedules": len(self._schedules_cache),
-            "enabled_schedules": self._enabled_count,
-            "disabled_schedules": self._disabled_count,
+            "schedules": [
+                ScheduleInfo(
+                    id=schedule.id,
+                    time=format_schedule_time(schedule.hour, schedule.minute),
+                    duration=schedule.duration,
+                    repeat=schedule.repeat_set,
+                    status="enabled" if schedule.is_enabled else "disabled",
+                )
+                for schedule in schedules
+            ],
+            "total_schedules": len(schedules),
+            "enabled_schedules": enabled,
+            "disabled_schedules": len(schedules) - enabled,
         }
 
 

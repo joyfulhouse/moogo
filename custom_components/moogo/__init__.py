@@ -8,10 +8,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
-from pymoogo import MoogoAuthError, MoogoClient, MoogoRateLimitError
+from pymoogo import MoogoClient
 
-from .const import CONF_EMAIL, CONF_PASSWORD, DOMAIN
+from .const import DOMAIN
 from .coordinator import MoogoCoordinator
+from .models import LOGIN_STATES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,40 +26,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     session = async_get_clientsession(hass)
 
-    # Initialize pymoogo client with session injection
-    client = MoogoClient(
-        email=entry.data.get(CONF_EMAIL),
-        password=entry.data.get(CONF_PASSWORD),
-        session=session,
-    )
+    # Without credentials in the client, pymoogo never logs in by itself. The
+    # coordinator does it, so that it can limit how often that happens.
+    client = MoogoClient(session=session)
 
-    # Test connection before setup (Bronze tier: test-before-setup)
-    try:
-        # Test public endpoint connectivity
-        await client.get_liquid_types()
-    except Exception as err:
-        _LOGGER.error("Failed to connect to Moogo API during setup: %s", err)
-        return False
-
-    # Authenticate if credentials provided
-    if entry.data.get(CONF_EMAIL) and entry.data.get(CONF_PASSWORD):
-        try:
-            await client.authenticate()
-            _LOGGER.info("Successfully authenticated with Moogo API")
-        except MoogoRateLimitError as err:
-            _LOGGER.error("Rate limited during authentication: %s", err)
-            return False
-        except MoogoAuthError as err:
-            _LOGGER.error("Authentication failed during setup: %s", err)
-            return False
-        except Exception as err:
-            _LOGGER.error("Unexpected error during authentication: %s", err)
-            return False
-
-    # Initialize coordinator with pymoogo client
+    # The first refresh connects and authenticates (Bronze tier: test-before-setup).
+    # It raises ConfigEntryNotReady or ConfigEntryAuthFailed.
     coordinator = MoogoCoordinator(hass, client, entry)
-
-    # Fetch initial data
     await coordinator.async_config_entry_first_refresh()
 
     # Store coordinator using runtime_data (Bronze tier: runtime-data)
@@ -126,3 +100,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await coordinator.client.close()
 
     return bool(unload_ok)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Forget the login state of a removed config entry."""
+    hass.data.get(LOGIN_STATES, {}).pop(entry.entry_id, None)
