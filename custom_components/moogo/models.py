@@ -20,7 +20,9 @@ class LoginState:
     """
 
     session: dict[str, Any] | None = None
-    next_attempt: datetime | None = None
+    last_attempt: datetime | None = None
+    locked_until: datetime | None = None
+    rejected: bool = False
 
 
 LOGIN_STATES: HassKey[dict[str, LoginState]] = HassKey(f"{DOMAIN}_login_states")

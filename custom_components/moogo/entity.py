@@ -139,48 +139,16 @@ class MoogoDeviceEntity(MoogoCoordinatorEntity):
 
 
 class MoogoDeviceControlEntity(MoogoDeviceEntity):
-    """Base class for device control entities (switches, buttons).
-
-    Extends availability check to also require:
-    - Device to be online
-    - API to be authenticated
-    """
+    """Base class for device control entities (switches, buttons)."""
 
     @property
     def available(self) -> bool:
-        """Return if control entity is available.
+        """Return if the device is in the account.
 
-        Control entities require:
-        - Device exists in coordinator
-        - Coordinator last update was successful
-        - Device is not known to be offline
-        - Client is authenticated
-
-        A missing or old status does not matter: Home Assistant ignores commands
-        for unavailable entities, and stopping a device must stay possible.
+        Home Assistant ignores commands for unavailable entities without an error.
+        So this stays available during an outage or while the device is offline: a
+        stop is then tried, and fails visibly if it does not get through.
         """
-        device = self.device
-        is_available = False
-
-        if device and self.coordinator.client.is_authenticated:
-            is_available = self.coordinator.last_update_success and (
-                device.status is None or device.is_online
-            )
-
-        # Determine reason for unavailability
-        if not is_available:
-            if not self.coordinator.client.is_authenticated:
-                reason = "API not authenticated"
-            elif not self.coordinator.last_update_success:
-                reason = "coordinator update failed"
-            elif device is None:
-                reason = "device not found"
-            elif not device.is_online:
-                reason = "device offline"
-            else:
-                reason = "unknown"
-        else:
-            reason = ""
-
-        self._log_availability_change(is_available, reason)
+        is_available = self.device is not None
+        self._log_availability_change(is_available, "device not found")
         return is_available
