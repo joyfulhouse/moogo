@@ -8,7 +8,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 from pymoogo import (
@@ -34,7 +34,7 @@ from .const import (
     PUBLIC_DATA_UPDATE_INTERVAL,
     SCHEDULES_UPDATE_INTERVAL,
 )
-from .models import CoordinatorData, DeviceData
+from .models import LOGIN_STATES, CoordinatorData, DeviceData, LoginState
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,11 +61,15 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._schedules: dict[str, list[Schedule]] = {}
         self._schedules_updated: dict[str, datetime] = {}
 
-        self._has_credentials = bool(
-            entry.data.get(CONF_EMAIL) and entry.data.get(CONF_PASSWORD)
+        self._email: str | None = entry.data.get(CONF_EMAIL)
+        self._password: str | None = entry.data.get(CONF_PASSWORD)
+        self._has_credentials = bool(self._email and self._password)
+        self._login: LoginState = hass.data.setdefault(LOGIN_STATES, {}).setdefault(
+            entry.entry_id, LoginState()
         )
-        self._login_required = True
-        self._next_login: datetime | None = None
+        self._login_rejected = False
+        if self._login.session:
+            client.restore_session(self._login.session)
 
         update_interval = (
             DEFAULT_UPDATE_INTERVAL
@@ -109,7 +113,13 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # Fetch authenticated data if credentials are configured
             if self._has_credentials:
                 await self._async_ensure_login()
-                await self._fetch_authenticated_data(data)
+                try:
+                    await self._fetch_authenticated_data(data)
+                except MoogoAuthError as err:
+                    _LOGGER.debug("Moogo refused the session: %s", err)
+                    self._login.session = None
+                    await self._async_ensure_login()
+                    await self._fetch_authenticated_data(data)
             else:
                 data["devices"] = []
 
@@ -124,13 +134,12 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
             # Cast to CoordinatorData - data dict matches the TypedDict structure
             return data  # type: ignore[return-value]
 
-        except (ConfigEntryAuthFailed, ConfigEntryError, UpdateFailed):
+        except (ConfigEntryAuthFailed, UpdateFailed):
             raise
         except MoogoAuthError as err:
-            # pymoogo could not renew the session. That can also be a network
-            # problem, so the next update logs in to find out.
-            self._login_required = True
-            raise UpdateFailed(f"Moogo session was refused: {err}") from err
+            # The login worked, so this is not about the credentials
+            self._login.session = None
+            raise UpdateFailed(f"Moogo refused a new session: {err}") from err
         except (MoogoAPIError, TimeoutError) as err:
             raise UpdateFailed(
                 f"Error communicating with Moogo API: {err or 'timeout'}"
@@ -144,25 +153,28 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
         Attempts are spaced out, because Moogo locks the account for 24 hours
         after too many of them.
         """
-        if self.client.is_authenticated and not self._login_required:
+        if self._login.session and self.client.is_authenticated:
             return
+        if self._login_rejected:
+            raise ConfigEntryAuthFailed("Moogo rejected the saved credentials")
 
         now = dt_util.utcnow()
-        if self._next_login and now < self._next_login:
-            raise UpdateFailed(f"Not logged in; next attempt at {self._next_login}")
-        self._next_login = now + timedelta(seconds=LOGIN_RETRY_INTERVAL)
+        next_attempt = self._login.next_attempt
+        if next_attempt and now < next_attempt:
+            raise UpdateFailed(f"Not logged in; next attempt at {next_attempt}")
+        self._login.next_attempt = now + timedelta(seconds=LOGIN_RETRY_INTERVAL)
 
         try:
-            await self.client.authenticate()
+            await self.client.authenticate(self._email, self._password)
         except MoogoAuthError as err:
+            self._login_rejected = True
             raise ConfigEntryAuthFailed(f"Moogo rejected the login: {err}") from err
         except MoogoRateLimitError as err:
-            self._next_login = now + timedelta(seconds=LOGIN_LOCKOUT)
-            # Unlike UpdateFailed, this stops setup from being retried
-            raise ConfigEntryError(
-                f"Moogo refuses logins for up to 24 hours: {err}"
+            self._login.next_attempt = now + timedelta(seconds=LOGIN_LOCKOUT)
+            raise UpdateFailed(
+                f"Moogo refuses logins, next attempt in 24 hours: {err}"
             ) from err
-        self._login_required = False
+        self._login.session = self.client.export_session()
 
     async def _fetch_public_data(self, data: dict[str, Any]) -> None:
         """Fetch public data (liquid types and schedules).

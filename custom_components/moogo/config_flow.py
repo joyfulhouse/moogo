@@ -13,6 +13,7 @@ from homeassistant.exceptions import HomeAssistantError
 from pymoogo import MoogoAPIError, MoogoAuthError, MoogoClient, MoogoRateLimitError
 
 from .const import CONF_EMAIL, CONF_PASSWORD, DOMAIN
+from .models import LOGIN_STATES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -126,6 +127,8 @@ async def _safe_reload_entry(
         Error dictionary if reload failed, None if successful.
     """
     try:
+        # The credentials were just checked, so earlier failures no longer count
+        hass.data.get(LOGIN_STATES, {}).pop(entry_id, None)
         await hass.config_entries.async_reload(entry_id)
         return None
     except Exception as err:

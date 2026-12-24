@@ -144,6 +144,9 @@ automation:
         entity_id: sensor.moogo_s1_yitg_temperature
         above: 25
     condition:
+      # Do not start because the sensor came back after an outage
+      - condition: template
+        value_template: "{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}"
       - condition: state
         entity_id: sensor.moogo_s1_yitg_status
         state: "Online"
@@ -198,8 +201,9 @@ entities:
 - If Moogo rejects the saved credentials, Home Assistant asks for new ones under **Settings → Devices & Services**
 
 **Misting commands fail**
-- If the device does not confirm a start or stop, the action fails with an error. In an automation, add `continue_on_error: true` to that action if later actions must still run
-- Commands are retried and can take over a minute to fail. After an error, check the device itself: a command can reach it even when the confirmation does not
+- If a start or stop fails, the action raises an error and the automation or script ends there. Add `continue_on_error: true` to the start action if a later stop action must always run
+- If Home Assistant cannot find out whether the device started, it logs a warning and the script goes on
+- Commands are retried and can take over a minute to fail. After an error or warning, check the device itself: a command can reach it even when the confirmation does not
 
 **No device data**
 - Confirm your devices are online in the Moogo mobile app

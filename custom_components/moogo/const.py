@@ -16,7 +16,7 @@ PUBLIC_DATA_UPDATE_INTERVAL: Final = 3600  # 1 hour for public data only
 SCHEDULES_UPDATE_INTERVAL: Final = 300  # Device schedules change rarely
 
 # Moogo locks an account for 24 hours after too many login attempts
-LOGIN_RETRY_INTERVAL: Final = 300  # Minimum time between logins while polling
+LOGIN_RETRY_INTERVAL: Final = 300  # Minimum time between logins
 LOGIN_LOCKOUT: Final = 24 * 3600
 
 # Failed status requests in a row before a device becomes unavailable

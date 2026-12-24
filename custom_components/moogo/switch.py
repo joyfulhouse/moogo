@@ -11,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from pymoogo import MoogoAPIError, MoogoDevice
+from pymoogo import MoogoAPIError, MoogoDevice, MoogoDeviceError
 
 from .const import ICON_SPRAY_SWITCH
 from .coordinator import MoogoCoordinator
@@ -74,9 +74,9 @@ class MoogoSpraySwitch(MoogoDeviceControlEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        """Return true if the spray is currently running."""
+        """Return true if the spray is running, or None without a recent status."""
         device = self.device
-        if device:
+        if device and self.coordinator.is_device_available(self.device_id):
             return bool(device.is_running)
         return None
 
@@ -86,7 +86,7 @@ class MoogoSpraySwitch(MoogoDeviceControlEntity, SwitchEntity):
         pymoogo retries, and waits until the device reports that it is running.
         """
         device = self._require_device()
-        await self._async_control(device, "start", device.start_spray)
+        await self._async_control(device, True, device.start_spray)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the spray.
@@ -94,36 +94,63 @@ class MoogoSpraySwitch(MoogoDeviceControlEntity, SwitchEntity):
         pymoogo retries, and waits until the device reports that it has stopped.
         """
         device = self._require_device()
-        await self._async_control(device, "stop", device.stop_spray)
+        await self._async_control(device, False, device.stop_spray)
 
     def _require_device(self) -> MoogoDevice:
         """Return the device, or raise if it is no longer in the account."""
         if (device := self.device) is None:
             raise HomeAssistantError(f"Moogo device {self.device_name} not found")
+        if not self.coordinator.client.is_authenticated:
+            raise HomeAssistantError("Not logged in to Moogo")
         return device
 
     async def _async_control(
         self,
         device: MoogoDevice,
-        action: str,
+        running: bool,
         command: Callable[[], Awaitable[bool]],
     ) -> None:
-        """Run a command, report a failure to the caller and update the state."""
+        """Run a command, update the state and report a failure to the caller.
+
+        A failed start is only reported if the device is known not to have started.
+        The error ends the script that called it, which would skip its stop action.
+        """
+        error: Exception | None = None
         try:
             await command()
         except (MoogoAPIError, TimeoutError) as err:
-            await self.coordinator.async_request_refresh()
-            raise HomeAssistantError(
-                f"Failed to {action} spray on {self.device_name}: {err or 'timeout'}"
-            ) from err
+            error = err
+            self.coordinator.client.invalidate_device_status_cache(device.id)
 
         # The coordinator limits how often it refreshes, so show the new state now
+        status_known = True
         try:
             await device.refresh()
         except (MoogoAPIError, TimeoutError) as err:
+            status_known = False
             _LOGGER.debug("Failed to refresh %s: %s", self.device_name, err)
         self.async_write_ha_state()
         await self.coordinator.async_request_refresh()
+
+        if error is None:
+            return
+        if status_known and device.is_online and device.is_running == running:
+            return
+
+        # pymoogo raises MoogoDeviceError if the start was refused, or not confirmed
+        # after several tries. Any other error comes from a status request after
+        # Moogo accepted the start, and the device takes seconds to report it.
+        if running and not (status_known and isinstance(error, MoogoDeviceError)):
+            _LOGGER.warning(
+                "Could not confirm that %s started, it may be spraying: %s",
+                self.device_name,
+                error or "timeout",
+            )
+            return
+        raise HomeAssistantError(
+            f"Failed to {'start' if running else 'stop'} spray on "
+            f"{self.device_name}: {error or 'timeout'}"
+        ) from error
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

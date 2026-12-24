@@ -32,6 +32,12 @@ from pytest_homeassistant_custom_component.common import (  # noqa: E402
     async_fire_time_changed,
 )
 
+# Imported here so that Home Assistant does not use the test plugin's own
+# custom_components package
+from custom_components.moogo.diagnostics import (  # noqa: E402
+    async_get_config_entry_diagnostics,
+)
+
 DOMAIN = "moogo"
 EMAIL = "user@example.com"
 PASSWORD = "secret"
@@ -41,6 +47,7 @@ INTEGRATION_DIR = Path(__file__).parent.parent / "custom_components" / DOMAIN
 INVALID_LOGIN = {"code": 10104, "message": "wrong email or password"}
 RATE_LIMITED = {"code": 10000, "message": "too many attempts"}
 UNAUTHORIZED = {"code": 401, "message": "unauthorized"}
+SERVER_ERROR = {"code": 500, "message": "server error"}
 DEVICE_OFFLINE = {"code": 10201, "message": "device offline"}
 
 
@@ -71,7 +78,10 @@ class FakeCloud:
 
     def __init__(self) -> None:
         self.fail: dict[str, dict[str, Any] | Exception] = {}
+        self.fail_once: dict[str, dict[str, Any] | Exception] = {}
         self.calls: list[str] = []
+        self.token_ttl = 31536000
+        self.start_lag = 0  # Status requests until a start shows up
         self.devices = {DEVICE_ID: "Patio"}
         self.running = False
         self.temperature = 20
@@ -93,7 +103,9 @@ class FakeCloud:
         """Handle a request made by pymoogo."""
         key, data = self._route(method, url.removeprefix("https://api.moogo.com/"))
         self.calls.append(key)
-        failure = self.fail.get("all") or self.fail.get(key)
+        failure = (
+            self.fail_once.pop(key, None) or self.fail.get("all") or self.fail.get(key)
+        )
         if failure is not None:
             return _Response(failure)
         if key == "start":
@@ -108,7 +120,12 @@ class FakeCloud:
         if path == "v1/devices/schedules":
             return "templates", {"items": [{"title": "Morning"}]}
         if path == "v1/user/login":
-            return "login", {"token": "token", "userId": "u", "email": EMAIL}
+            return "login", {
+                "token": "token",
+                "userId": "u",
+                "email": EMAIL,
+                "ttl": self.token_ttl,
+            }
         if path == "v1/devices":
             return "devices", {
                 "items": [
@@ -123,11 +140,13 @@ class FakeCloud:
         if path.endswith("/stop"):
             return "stop", {}
         device_id = path.rsplit("/", 1)[1]
+        lagging = self.running and self.start_lag > 0
+        self.start_lag -= int(lagging)
         return "status", {
             "deviceId": device_id,
             "deviceName": self.devices.get(device_id, "?"),
             "onlineStatus": 1,
-            "runStatus": int(self.running),
+            "runStatus": int(self.running and not lagging),
             "rssi": -50,
             "temperature": self.temperature,
             "humidity": 40,
@@ -272,16 +291,55 @@ async def test_setup_with_rejected_password_asks_for_new_one(
     assert entry.state is ConfigEntryState.LOADED
 
 
-async def test_setup_does_not_retry_while_rate_limited(
+async def test_setup_waits_out_lockout(
     hass: HomeAssistant, cloud: FakeCloud, freezer: Any
 ) -> None:
-    """More logins could extend the 24-hour lockout, so setup must not retry."""
+    """Setup makes no login attempts for 24 hours after the lockout response."""
     cloud.fail["login"] = RATE_LIMITED
     entry = await setup_entry(hass)
-    assert entry.state is ConfigEntryState.SETUP_ERROR
-    await poll(hass, freezer, 600)
+    for _ in range(5):
+        await poll(hass, freezer, 3600)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
     assert cloud.calls.count("login") == 1
     assert not reauth_flows(hass)
+
+    cloud.fail.clear()
+    await poll(hass, freezer, 24 * 3600)
+    assert entry.state is ConfigEntryState.LOADED
+
+
+@pytest.mark.parametrize(
+    ("key", "error", "max_logins"),
+    [("login", SERVER_ERROR, 3), ("devices", SERVER_ERROR, 1)],
+)
+async def test_setup_retries_space_out_logins(
+    hass: HomeAssistant,
+    cloud: FakeCloud,
+    freezer: Any,
+    key: str,
+    error: dict[str, Any],
+    max_logins: int,
+) -> None:
+    """Setup retries keep the time between logins and reuse the session."""
+    cloud.fail[key] = error
+    entry = await setup_entry(hass)
+    for _ in range(12):
+        await poll(hass, freezer, 60)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert cloud.calls.count("liquid") > 3
+    assert cloud.calls.count("login") <= max_logins
+
+
+async def test_reload_shows_new_device_without_login(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """A reload reuses the session, but not the cached device list."""
+    entry = await setup_entry(hass)
+    cloud.devices["dev2"] = "Garden"
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert state(hass, "sensor", "dev2_temperature") == "20.0"
+    assert cloud.calls.count("login") == 1
 
 
 # --- Polling -----------------------------------------------------------------
@@ -318,9 +376,40 @@ async def test_changed_password_starts_reauth(
     await poll(hass, freezer, 301)
     assert len(reauth_flows(hass)) == 1
 
+    # Something else may ask for an update while the user is asked for a password
     logins = cloud.calls.count("login")
-    await poll(hass, freezer, 600)
+    for _ in range(3):
+        await poll(hass, freezer, 600)
+        await hass.config_entries.async_loaded_entries(DOMAIN)[
+            0
+        ].runtime_data.async_refresh()
     assert cloud.calls.count("login") == logins
+
+
+async def test_expiring_token_is_renewed_once(
+    hass: HomeAssistant, cloud: FakeCloud, freezer: Any
+) -> None:
+    """A token near its end is used until it expires, then renewed."""
+    cloud.token_ttl = 1800
+    await setup_entry(hass)
+    for _ in range(10):
+        await poll(hass, freezer)
+    assert cloud.calls.count("login") == 1
+    await poll(hass, freezer, 1800)
+    assert temperature(hass) == "20.0"
+    assert cloud.calls.count("login") == 2
+
+
+async def test_revoked_token_is_renewed_in_the_same_update(
+    hass: HomeAssistant, cloud: FakeCloud, freezer: Any
+) -> None:
+    """A single refused request does not make the entities unavailable."""
+    await setup_entry(hass)
+    await poll(hass, freezer, 301)
+    cloud.fail_once["status"] = UNAUTHORIZED
+    await poll(hass, freezer)
+    assert temperature(hass) == "20.0"
+    assert cloud.calls.count("login") == 2
 
 
 async def test_no_logins_during_lockout(
@@ -351,7 +440,7 @@ async def test_repeated_unauthorized_does_not_hammer_login(
     before = cloud.calls.count("login")
     for _ in range(20):
         await poll(hass, freezer)
-    assert cloud.calls.count("login") - before <= 6
+    assert cloud.calls.count("login") - before <= 3
 
 
 async def test_schedules_follow_changes(
@@ -427,9 +516,58 @@ async def test_failed_command_raises(
 ) -> None:
     """A command the device did not accept is reported to the caller."""
     await setup_entry(hass)
+    cloud.running = service == "turn_off"
     cloud.fail[key] = DEVICE_OFFLINE
     with pytest.raises(HomeAssistantError):
         await call_switch(hass, service)
+
+
+async def test_unconfirmed_start_does_not_skip_stop(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """A script still reaches its stop if a status request fails after the start."""
+    await setup_entry(hass)
+    cloud.fail_once["status"] = SERVER_ERROR
+    cloud.start_lag = 1
+    await call_switch(hass, "turn_on")
+    assert cloud.running
+    await call_switch(hass, "turn_off")
+    assert not cloud.running
+
+
+async def test_start_with_unknown_result_does_not_raise(
+    hass: HomeAssistant, cloud: FakeCloud, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without any status, the device may be spraying."""
+    await setup_entry(hass)
+    cloud.fail["status"] = SERVER_ERROR
+    await call_switch(hass, "turn_on")
+    assert cloud.running
+    assert "it may be spraying" in caplog.text
+
+
+async def test_unconfirmed_stop_raises(hass: HomeAssistant, cloud: FakeCloud) -> None:
+    """A stop is only successful if the device says so."""
+    await setup_entry(hass)
+    cloud.fail["status"] = SERVER_ERROR
+    with pytest.raises(HomeAssistantError):
+        await call_switch(hass, "turn_off")
+
+
+async def test_stop_works_without_recent_status(
+    hass: HomeAssistant, cloud: FakeCloud, freezer: Any
+) -> None:
+    """Home Assistant ignores commands for unavailable entities."""
+    await setup_entry(hass)
+    await call_switch(hass, "turn_on")
+    cloud.fail["status"] = SERVER_ERROR
+    for _ in range(4):
+        await poll(hass, freezer)
+    assert temperature(hass) == "unavailable"
+    assert state(hass, "switch", f"{DEVICE_ID}_spray_switch") == "unknown"
+    with pytest.raises(HomeAssistantError):
+        await call_switch(hass, "turn_off")
+    assert not cloud.running
 
 
 # --- Config flow -------------------------------------------------------------
@@ -501,8 +639,6 @@ def test_translations_match_strings() -> None:
 
 async def test_diagnostics_hide_email(hass: HomeAssistant, cloud: FakeCloud) -> None:
     """Diagnostics are posted in public issues, so they must not name the user."""
-    from custom_components.moogo.diagnostics import async_get_config_entry_diagnostics
-
     entry = await setup_entry(hass)
     hass.config_entries.async_update_entry(entry, title=f"Moogo ({EMAIL})")
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)

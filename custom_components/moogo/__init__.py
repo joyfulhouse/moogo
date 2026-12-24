@@ -10,8 +10,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from pymoogo import MoogoClient
 
-from .const import CONF_EMAIL, CONF_PASSWORD, DOMAIN
+from .const import DOMAIN
 from .coordinator import MoogoCoordinator
+from .models import LOGIN_STATES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,15 +26,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     session = async_get_clientsession(hass)
 
-    # Initialize pymoogo client with session injection
-    client = MoogoClient(
-        email=entry.data.get(CONF_EMAIL),
-        password=entry.data.get(CONF_PASSWORD),
-        session=session,
-    )
+    # Without credentials in the client, pymoogo never logs in by itself. The
+    # coordinator does it, so that it can limit how often that happens.
+    client = MoogoClient(session=session)
 
     # The first refresh connects and authenticates (Bronze tier: test-before-setup).
-    # It raises ConfigEntryNotReady, ConfigEntryAuthFailed or ConfigEntryError.
+    # It raises ConfigEntryNotReady or ConfigEntryAuthFailed.
     coordinator = MoogoCoordinator(hass, client, entry)
     await coordinator.async_config_entry_first_refresh()
 
@@ -102,3 +100,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await coordinator.client.close()
 
     return bool(unload_ok)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Forget the login state of a removed config entry."""
+    hass.data.get(LOGIN_STATES, {}).pop(entry.entry_id, None)

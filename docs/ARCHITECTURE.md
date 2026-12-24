@@ -33,4 +33,4 @@ All API interactions are delegated to the
 - **Two-mode config flow**: unauthenticated access for public data (concentrate types, schedule templates) avoids requiring credentials for basic use.
 - **DataUpdateCoordinator**: single polling point avoids redundant API calls across entities.
 - **pymoogo delegation**: API client lives in a separate library for testability and reuse.
-- **Rate-limit handling**: 24-hour lockout (`code 10000`) stops setup with an error, and stops logins while polling for 24 hours. Other logins while polling are at least 5 minutes apart.
+- **Rate-limit handling**: 24-hour lockout (`code 10000`) stops automatic logins for 24 hours. Other automatic logins are at least 5 minutes apart, also across setup retries. pymoogo gets no credentials, so it never logs in by itself. A restart of Home Assistant forgets this state.

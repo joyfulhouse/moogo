@@ -151,19 +151,20 @@ class MoogoDeviceControlEntity(MoogoDeviceEntity):
         """Return if control entity is available.
 
         Control entities require:
-        - Device exists in coordinator and its status is recent
+        - Device exists in coordinator
         - Coordinator last update was successful
-        - Device is online
+        - Device is not known to be offline
         - Client is authenticated
+
+        A missing or old status does not matter: Home Assistant ignores commands
+        for unavailable entities, and stopping a device must stay possible.
         """
         device = self.device
         is_available = False
 
         if device and self.coordinator.client.is_authenticated:
-            is_available = (
-                device.is_online
-                and self.coordinator.last_update_success
-                and self.coordinator.is_device_available(self.device_id)
+            is_available = self.coordinator.last_update_success and (
+                device.status is None or device.is_online
             )
 
         # Determine reason for unavailability

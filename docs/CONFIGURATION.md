@@ -36,4 +36,4 @@ If Moogo rejects the saved credentials, Home Assistant asks for new ones by itse
 
 - **Polling interval**: 30 seconds for authenticated data; 1 hour for public data. Not user-configurable.
 - **Debug logging**: See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#enabling-debug-logging).
-- **Rate limiting**: After multiple failed logins the Moogo API imposes a 24-hour lockout (error code `10000`). The integration surfaces this as a setup error and does not retry by itself; reload it after the lockout.
+- **Rate limiting**: After multiple failed logins the Moogo API imposes a 24-hour lockout (error code `10000`). The integration then waits 24 hours before it logs in again. Restarting Home Assistant makes it try at once.

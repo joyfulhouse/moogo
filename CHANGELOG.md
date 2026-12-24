@@ -14,9 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Setup is retried by itself if the Moogo cloud or the network is down when Home Assistant starts.
 - Home Assistant asks for new credentials when Moogo rejects the saved ones. Before, the integration failed to load or silently switched to public data only.
 - Devices come back by themselves after a login that failed for a temporary reason.
-- Logins while polling are at least 5 minutes apart, and stop for 24 hours after Moogo's lockout response.
+- Automatic logins are at least 5 minutes apart, and stop for 24 hours after Moogo's lockout response. Restarting Home Assistant resets this.
 - Active Schedules follows changes made in the Moogo app (every 5 minutes). Before, it only updated on a reload.
-- Entities become unavailable after three failed status updates in a row, or when the device is removed from the account, instead of showing old values.
+- Sensors become unavailable after three failed status updates in a row, or when the device is removed from the account, instead of showing old values. The spray switch then shows "unknown" and can still be used.
 - A failed status update no longer makes a device look offline and stopped.
 - The spray switch shows its new state right after a command.
 - The API Status sensor reports "Disconnected" during an outage instead of becoming unavailable.
@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A start or stop command that fails now raises an error, so automations and scripts stop at that action. Before, the failure was only logged. Use `continue_on_error: true` to keep the old behavior.
+- A start or stop command that fails now raises an error, so automations and scripts end at that action. Before, the failure was only logged. If a script starts and later stops the device, add `continue_on_error: true` to the start action so that the stop always runs. If it is unclear whether the device started, a warning is logged and the script goes on.
+- Sensors can become unavailable sooner than before. An automation with a `numeric_state` trigger can run when the sensor comes back; the README shows a condition that prevents it.
 - The minimum Home Assistant version is 2025.11.0. Older versions could not install the pymoogo library that 2.0.0 and later need.
 
 ### Development
