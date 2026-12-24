@@ -74,6 +74,8 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
         self._login_lock = asyncio.Lock()
         # Requests that Moogo refuses for one device even with a new session
         self._refused: set[str] = set()
+        self._last_device_list: list[MoogoDevice] | None = None
+        self._missing: dict[str, int] = {}
         if self._login.session:
             client.restore_session(self._login.session)
 
@@ -124,10 +126,9 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
                     await self._fetch_authenticated_data(data, is_new)
                 except MoogoAuthError as err:
                     _LOGGER.debug("Moogo refused the session: %s", err)
-                    self._drop_session(session)
                     if is_new:
                         raise
-                    await self._async_ensure_login()
+                    await self._async_replace_session(session)
                     await self._fetch_authenticated_data(data, True)
             else:
                 data["devices"] = []
@@ -155,11 +156,6 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
         except Exception as err:
             raise UpdateFailed(f"Unexpected error: {err}") from err
 
-    def _drop_session(self, session: dict[str, Any] | None) -> None:
-        """Forget a refused session, unless it was already replaced."""
-        if self._login.session is session:
-            self._login.session = None
-
     def _login_block(self, interval: int) -> str | None:
         """Return why a login has to wait, or None if it is allowed now."""
         now = dt_util.utcnow()
@@ -180,25 +176,41 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
         async with self._login_lock:
             if self._login.session and self.client.is_authenticated:
                 return False
-            if self._login.rejected:
-                raise ConfigEntryAuthFailed("Moogo rejected the saved credentials")
-            if reason := self._login_block(interval):
-                raise UpdateFailed(reason)
-
-            now = dt_util.utcnow()
-            self._login.last_attempt = now
-            try:
-                await self.client.authenticate(self._email, self._password)
-            except MoogoAuthError as err:
-                self._login.rejected = True
-                raise ConfigEntryAuthFailed(f"Moogo rejected the login: {err}") from err
-            except MoogoRateLimitError as err:
-                self._login.locked_until = now + timedelta(seconds=LOGIN_LOCKOUT)
-                raise UpdateFailed(
-                    f"Moogo refuses logins, next attempt in 24 hours: {err}"
-                ) from err
-            self._login.session = self.client.export_session()
+            await self._async_login(interval)
             return True
+
+    async def _async_replace_session(
+        self, refused: dict[str, Any] | None, interval: int = LOGIN_RETRY_INTERVAL
+    ) -> None:
+        """Replace a session that Moogo refused.
+
+        The old one is kept until the login worked, because only one device may
+        have been refused.
+        """
+        async with self._login_lock:
+            if self._login.session is refused:
+                await self._async_login(interval)
+
+    async def _async_login(self, interval: int) -> None:
+        """Log in, if that is allowed now. Call it with the login lock held."""
+        if self._login.rejected:
+            raise ConfigEntryAuthFailed("Moogo rejected the saved credentials")
+        if reason := self._login_block(interval):
+            raise UpdateFailed(reason)
+
+        now = dt_util.utcnow()
+        self._login.last_attempt = now
+        try:
+            await self.client.authenticate(self._email, self._password)
+        except MoogoAuthError as err:
+            self._login.rejected = True
+            raise ConfigEntryAuthFailed(f"Moogo rejected the login: {err}") from err
+        except MoogoRateLimitError as err:
+            self._login.locked_until = now + timedelta(seconds=LOGIN_LOCKOUT)
+            raise UpdateFailed(
+                f"Moogo refuses logins, next attempt in 24 hours: {err}"
+            ) from err
+        self._login.session = self.client.export_session()
 
     async def async_refresh_status(self, device: MoogoDevice) -> None:
         """Get the current status of a device from the cloud."""
@@ -213,7 +225,7 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
 
         Raises:
             HomeAssistantError: If there is no session.
-            MoogoAPIError, TimeoutError: If the status is not available.
+            Exception: If the status is not available.
         """
         is_new = await self._async_ensure_login(COMMAND_LOGIN_INTERVAL)
         session = self._login.session
@@ -222,8 +234,7 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
         except MoogoAuthError:
             if is_new or f"status {device.id}" in self._refused:
                 raise
-            self._drop_session(session)
-            await self._async_ensure_login(COMMAND_LOGIN_INTERVAL)
+            await self._async_replace_session(session, COMMAND_LOGIN_INTERVAL)
             await self.async_refresh_status(device)
 
     async def async_send_start(self, device: MoogoDevice) -> None:
@@ -243,8 +254,7 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
         except MoogoAuthError:
             if is_new:
                 raise
-            self._drop_session(session)
-            await self._async_ensure_login(COMMAND_LOGIN_INTERVAL)
+            await self._async_replace_session(session, COMMAND_LOGIN_INTERVAL)
             await self._async_send("device_stop", device)
 
     async def _async_send(self, endpoint: str, device: MoogoDevice) -> None:
@@ -327,10 +337,22 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
             is_new_session: Whether the login was part of this update.
         """
         # pymoogo builds new objects without a status every few minutes. Keep the
-        # known ones, and drop devices that were removed from the account.
-        self._devices = {
+        # known ones, and drop devices that two lists in a row do not contain. After
+        # a single bad answer, it must still be possible to stop a device.
+        current = {
             device.id: self._devices.get(device.id, device) for device in devices
         }
+        is_new_list = devices is not self._last_device_list
+        self._last_device_list = devices
+        for device_id, device in self._devices.items():
+            if device_id in current:
+                self._missing.pop(device_id, None)
+                continue
+            missing = self._missing.get(device_id, 0) + int(is_new_list)
+            self._missing[device_id] = missing
+            if missing < 2:
+                current[device_id] = device
+        self._devices = current
 
         for device in self._devices.values():
             # Store device info in legacy format for entity compatibility
@@ -357,7 +379,7 @@ class MoogoCoordinator(DataUpdateCoordinator[CoordinatorData]):
         request = f"status {device.id}"
         try:
             await self.async_refresh_status(device)
-        except (MoogoAPIError, TimeoutError) as err:
+        except Exception as err:  # One device must not take the others down
             if isinstance(err, MoogoAuthError) and self._needs_new_session(
                 request, is_new_session
             ):

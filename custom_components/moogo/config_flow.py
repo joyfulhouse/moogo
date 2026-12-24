@@ -304,7 +304,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="reconfigure",
             data_schema=vol.Schema(
                 {
-                    vol.Optional(CONF_EMAIL, default=defaults.get(CONF_EMAIL, "")): str,
+                    # A default would come back when the user clears the field
+                    vol.Optional(
+                        CONF_EMAIL,
+                        description={"suggested_value": defaults.get(CONF_EMAIL, "")},
+                    ): str,
                     vol.Optional(CONF_PASSWORD, default=""): str,
                 }
             ),

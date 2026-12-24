@@ -13,7 +13,7 @@ from collections.abc import Generator
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import aiohttp
 import pytest
@@ -28,6 +28,7 @@ from homeassistant.config_entries import (  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.exceptions import HomeAssistantError  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
+from homeassistant.helpers.event import async_track_state_change_event  # noqa: E402
 from homeassistant.util import dt as dt_util  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
@@ -50,6 +51,7 @@ INVALID_LOGIN = {"code": 10104, "message": "wrong email or password"}
 RATE_LIMITED = {"code": 10000, "message": "too many attempts"}
 UNAUTHORIZED = {"code": 401, "message": "unauthorized"}
 SERVER_ERROR = {"code": 500, "message": "server error"}
+MALFORMED = {"code": 0, "message": "ok", "data": None}
 DEVICE_OFFLINE = {"code": 10201, "message": "device offline"}
 
 
@@ -59,10 +61,16 @@ class _Response:
     status = 200
     reason = "OK"
 
-    def __init__(self, result: dict[str, Any] | Exception) -> None:
+    def __init__(
+        self, result: dict[str, Any] | Exception, wait_for: asyncio.Event | None
+    ) -> None:
         self._result = result
+        self._wait_for = wait_for
 
     async def __aenter__(self) -> _Response:
+        await asyncio.sleep(0)
+        if self._wait_for:
+            await self._wait_for.wait()
         if isinstance(self._result, Exception):
             raise self._result
         return self
@@ -86,6 +94,8 @@ class FakeCloud:
         self.start_lag = 0  # Status requests until a start shows up
         self.after_start: dict[str, dict[str, Any] | Exception] = {}
         self.offline_after_start = False
+        self.hanging: dict[str, asyncio.Event] = {}
+        self.timeouts: dict[str, float] = {}
         self.start_arrives = False  # A start works even if the answer is an error
         self.online = True
         self.token: str | None = None
@@ -111,6 +121,8 @@ class FakeCloud:
         path = url.removeprefix("https://api.moogo.com/")
         key, data = self._route(method, path)
         self.calls.append(key)
+        self.timeouts[key] = kwargs["timeout"].total
+        hanging = self.hanging.get(key) or self.hanging.get(path)
         if key == "start" and self.start_arrives:
             self.running = True
         failure = (
@@ -126,7 +138,7 @@ class FakeCloud:
         ):
             failure = UNAUTHORIZED
         if failure is not None:
-            return _Response(failure)
+            return _Response(failure, hanging)
         if key == "login":
             self.token = data["token"]
         elif key == "start":
@@ -135,7 +147,7 @@ class FakeCloud:
             self.online = not self.offline_after_start
         elif key == "stop":
             self.running = False
-        return _Response({"code": 0, "message": "ok", "data": data})
+        return _Response({"code": 0, "message": "ok", "data": data}, hanging)
 
     def _route(self, method: str, path: str) -> tuple[str, Any]:
         if path == "v1/liquid":
@@ -255,10 +267,18 @@ def reauth_flows(hass: HomeAssistant) -> list[Any]:
     ]
 
 
-async def call_switch(hass: HomeAssistant, service: str) -> None:
+async def spin() -> None:
+    """Let other tasks run. The clock is frozen, so a real sleep never ends."""
+    for _ in range(200):
+        await asyncio.sleep(0)
+
+
+async def call_switch(
+    hass: HomeAssistant, service: str, device_id: str = DEVICE_ID
+) -> None:
     """Call a service on the spray switch."""
     entity_id = er.async_get(hass).async_get_entity_id(
-        "switch", DOMAIN, f"{DEVICE_ID}_spray_switch"
+        "switch", DOMAIN, f"{device_id}_spray_switch"
     )
     await hass.services.async_call(
         "switch", service, {"entity_id": entity_id}, blocking=True
@@ -551,7 +571,34 @@ async def test_device_removed_from_account_becomes_unavailable(
     await setup_entry(hass)
     cloud.devices = {"dev2": "Garden"}
     await poll(hass, freezer, 301)
+    assert temperature(hass) == "20.0"
+    await poll(hass, freezer, 301)
     assert temperature(hass) == "unavailable"
+
+
+async def test_stop_works_after_empty_device_list(
+    hass: HomeAssistant, cloud: FakeCloud, freezer: Any
+) -> None:
+    """A single empty answer must not make a stop impossible."""
+    await setup_entry(hass)
+    await call_switch(hass, "turn_on")
+    cloud.devices = {}
+    await poll(hass, freezer, 301)
+    await call_switch(hass, "turn_off")
+    assert not cloud.running
+
+
+async def test_malformed_status_does_not_affect_others(
+    hass: HomeAssistant, cloud: FakeCloud, freezer: Any
+) -> None:
+    """An answer that pymoogo cannot read is a failure of that device only."""
+    cloud.devices["dev2"] = "Garden"
+    cloud.fail["v1/devices/dev2"] = MALFORMED
+    await setup_entry(hass)
+    for _ in range(4):
+        await poll(hass, freezer)
+    assert temperature(hass) == "20.0"
+    assert state(hass, "sensor", "dev2_temperature") == "unavailable"
 
 
 async def test_api_status_reports_outage(
@@ -607,7 +654,7 @@ async def test_start_is_sent_once(
     assert cloud.calls.count("start") == 1
 
 
-@pytest.mark.parametrize("error", [SERVER_ERROR, TimeoutError()])
+@pytest.mark.parametrize("error", [SERVER_ERROR, TimeoutError(), ValueError()])
 async def test_start_with_lost_answer_does_not_raise(
     hass: HomeAssistant,
     cloud: FakeCloud,
@@ -621,6 +668,16 @@ async def test_start_with_lost_answer_does_not_raise(
     cloud.fail["start"] = error
     await call_switch(hass, "turn_on")
     assert "it may be spraying" in caplog.text
+
+
+async def test_start_without_connection_raises(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """Without a connection, the start cannot have reached Moogo."""
+    await setup_entry(hass)
+    cloud.fail["start"] = aiohttp.ClientConnectorError(MagicMock(), OSError())
+    with pytest.raises(HomeAssistantError):
+        await call_switch(hass, "turn_on")
 
 
 async def test_start_without_effect_is_sent_once(
@@ -654,7 +711,9 @@ async def test_no_start_without_status(hass: HomeAssistant, cloud: FakeCloud) ->
     assert cloud.calls.count("start") == 0
 
 
-@pytest.mark.parametrize("error", [SERVER_ERROR, DEVICE_OFFLINE, UNAUTHORIZED])
+@pytest.mark.parametrize(
+    "error", [SERVER_ERROR, DEVICE_OFFLINE, UNAUTHORIZED, MALFORMED]
+)
 async def test_unconfirmed_start_does_not_raise(
     hass: HomeAssistant,
     cloud: FakeCloud,
@@ -800,6 +859,145 @@ async def test_stop_during_start(
     assert "it may be spraying" not in caplog.text
 
 
+async def test_stop_during_start_preparation(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """A stop cancels a start that was not sent yet."""
+    await setup_entry(hass)
+    cloud.hanging["status"] = asyncio.Event()
+    start = hass.async_create_task(call_switch(hass, "turn_on"))
+    await spin()
+    stop = hass.async_create_task(call_switch(hass, "turn_off"))
+    await spin()
+    cloud.hanging.pop("status").set()
+    await start
+    await stop
+    assert "start" not in cloud.calls
+    assert "stop" in cloud.calls
+
+
+@pytest.mark.parametrize("wait_for", ["status", "start"])
+async def test_second_toggle_stops(
+    hass: HomeAssistant, cloud: FakeCloud, wait_for: str
+) -> None:
+    """Pressing a button again during a start stops the device."""
+    await setup_entry(hass)
+    cloud.start_lag = 1000
+    cloud.calls.clear()
+    first = hass.async_create_task(call_switch(hass, "toggle"))
+    while wait_for not in cloud.calls:
+        await asyncio.sleep(0)
+    await call_switch(hass, "toggle")
+    await first
+    assert not cloud.running
+    assert cloud.calls.count("start") <= 1
+    assert cloud.calls.count("stop") == 1
+
+
+async def test_toggle_after_unconfirmed_start_stops(
+    hass: HomeAssistant, cloud: FakeCloud, freezer: Any
+) -> None:
+    """After a start that was not confirmed, "off" is not reliable at first."""
+    await setup_entry(hass)
+    cloud.start_lag = 1000
+    await call_switch(hass, "turn_on")
+    await call_switch(hass, "toggle")
+    assert not cloud.running
+
+    await call_switch(hass, "turn_on")
+    await poll(hass, freezer, 61)
+    await call_switch(hass, "toggle")
+    assert cloud.calls.count("start") == 3
+
+
+@pytest.mark.parametrize("error", [None, DEVICE_OFFLINE])
+async def test_commands_do_not_wait_for_poll(
+    hass: HomeAssistant, cloud: FakeCloud, error: dict[str, Any] | None
+) -> None:
+    """Another device that does not answer delays neither a start nor a stop."""
+    cloud.devices["dev2"] = "Garden"
+    await setup_entry(hass)
+    if error:
+        cloud.fail["start"] = error
+    event = cloud.hanging["v1/devices/dev2"] = asyncio.Event()
+    start = hass.async_create_task(call_switch(hass, "turn_on"))
+    await spin()
+    assert start.done()
+    assert (start.exception() is not None) == (error is not None)
+    cloud.running = True
+    stop = hass.async_create_task(call_switch(hass, "turn_off"))
+    await spin()
+    assert stop.done()
+    assert not cloud.running
+    event.set()
+    await stop
+
+
+async def test_commands_have_short_timeouts(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """A stop has to be repeated soon if Moogo does not answer."""
+    await setup_entry(hass)
+    await call_switch(hass, "turn_on")
+    await call_switch(hass, "turn_off")
+    assert cloud.timeouts["start"] == cloud.timeouts["stop"] == 10
+
+
+async def test_start_does_not_wait_long_for_stop(
+    hass: HomeAssistant, cloud: FakeCloud, freezer: Any
+) -> None:
+    """A start is not sent minutes after it was requested."""
+    await setup_entry(hass)
+    event = cloud.hanging["stop"] = asyncio.Event()
+    stop = hass.async_create_task(call_switch(hass, "turn_off"))
+    await spin()
+    start = hass.async_create_task(call_switch(hass, "turn_on"))
+    await spin()
+    freezer.tick(timedelta(seconds=16))
+    await spin()
+    assert isinstance(start.exception(), HomeAssistantError)
+    event.set()
+    await stop
+    assert "start" not in cloud.calls
+
+
+async def test_refused_stop_does_not_affect_others(
+    hass: HomeAssistant, cloud: FakeCloud, freezer: Any
+) -> None:
+    """Moogo refusing the stop of one device does not end the session."""
+    cloud.devices["dev2"] = "Garden"
+    await setup_entry(hass)
+    await poll(hass, freezer)
+    cloud.fail["v1/devices/dev2/stop"] = UNAUTHORIZED
+    unavailable = []
+    async_track_state_change_event(
+        hass,
+        "sensor.patio_temperature",
+        lambda event: unavailable.append(event.data["new_state"].state),
+    )
+    with pytest.raises(HomeAssistantError):
+        await call_switch(hass, "turn_off", "dev2")
+    await poll(hass, freezer)
+    assert "unavailable" not in unavailable
+    assert cloud.calls.count("login") <= 3
+
+
+async def test_two_stops_share_one_login(
+    hass: HomeAssistant, cloud: FakeCloud, freezer: Any
+) -> None:
+    """Commands that need a new session at the same time log in once."""
+    cloud.devices["dev2"] = "Garden"
+    await setup_entry(hass)
+    await poll(hass, freezer)
+    cloud.token = None
+    before = dt_util.utcnow()
+    await asyncio.gather(
+        call_switch(hass, "turn_off"), call_switch(hass, "turn_off", "dev2")
+    )
+    assert cloud.calls.count("login") == 2
+    assert dt_util.utcnow() == before  # Neither had to wait and try again
+
+
 async def test_toggle_never_starts_unknown_device(
     hass: HomeAssistant, cloud: FakeCloud, freezer: Any
 ) -> None:
@@ -883,6 +1081,19 @@ async def test_reconfigure_without_password_keeps_account(
     await hass.async_block_till_done()
     assert result["reason"] == "reconfigure_successful"
     assert entry.data["password"] == "new"
+
+
+async def test_reconfigure_to_public_only(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """The frontend leaves out cleared fields."""
+    entry = await setup_entry(hass)
+    flow = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
+    await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    assert not entry.data.get("email")
+    assert entry.state is ConfigEntryState.LOADED
 
 
 def test_translations_match_strings() -> None:

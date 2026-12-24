@@ -28,6 +28,7 @@ COMMAND_TIMEOUT: Final = 10
 START_PREPARE_TIMEOUT: Final = 15
 CONFIRM_TIMEOUT: Final = 15
 CONFIRM_INTERVAL: Final = 1
+UNCONFIRMED_START_TIME: Final = 60  # How long a toggle then sends a stop
 STOP_RETRY_DELAYS: Final = (2, 4, 8, 16)
 
 # Device attributes (for compatibility)

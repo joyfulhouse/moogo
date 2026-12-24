@@ -16,11 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Devices come back by themselves after a login that failed for a temporary reason.
 - While polling, logins are at least 5 minutes apart, and all logins stop for 24 hours after Moogo's lockout response. A start or stop command can log in sooner, but at most every 30 seconds. Restarting Home Assistant resets this.
 - Active Schedules follows changes made in the Moogo app (every 5 minutes). Before, it only updated on a reload.
-- Sensors become unavailable after three failed status updates in a row, or when the device is removed from the account, instead of showing old values.
+- Sensors become unavailable after three failed status updates in a row, or when two device lists in a row do not contain the device, instead of showing old values.
 - A stop gets through or fails visibly, as long as the integration is loaded and the device is in the account. The spray switch stays available during an outage, after the session ended and while the device is offline. It then shows "unknown". Before, it was unavailable, and Home Assistant drops commands for unavailable switches without an error.
 - A failed status update no longer makes a device look offline and stopped.
 - A start is sent only once, and only if Moogo reports the status of the device first. Before, it was repeated up to 5 times if the device did not confirm it.
-- Toggling the switch while its state is unknown stops the device. It never starts it.
+- Toggling the switch while its state is unknown, or while it is being started, stops the device. It never starts it.
 - The spray switch shows its new state right after a command.
 - The API Status sensor reports "Disconnected" during an outage instead of becoming unavailable.
 - Adding an account logs in two times instead of three.

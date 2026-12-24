@@ -203,7 +203,7 @@ entities:
 **Misting commands fail**
 - If a start or stop fails, the action raises an error and the automation or script ends there. Add `continue_on_error: true` to the start action if a later stop action must always run
 - A start is sent only once. If Home Assistant cannot find out whether the device started, it logs a warning and the script goes on
-- A stop is repeated up to 4 times until the device confirms it, and can take about two minutes to fail. After an error or warning, check the device itself: a command can reach it even when the confirmation does not
+- A stop is repeated up to 4 times until the device confirms it, and can take about three minutes to fail. After an error or warning, check the device itself: a command can reach it even when the confirmation does not
 - The spray switch shows "unknown" while its state is not known, for example during an outage or while the device is offline. You can still turn it off
 
 **No device data**
